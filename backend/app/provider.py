@@ -4,6 +4,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
+from uuid import uuid4
+
+from .gradio_glb_validation import remove_invalid_glb, validate_glb
 
 
 @dataclass
@@ -153,27 +156,43 @@ class ExternalHttp3DAdapter(ProviderAdapter):
         state: ProviderJobState,
         cache_dir: Path,
     ) -> Path:
+        target = cache_dir / f"{job_id}.glb"
+        if validate_glb(target):
+            return target
         if not state.remote_glb_url:
             raise FileNotFoundError("Upstream job has no GLB URL")
 
         import httpx
 
         cache_dir.mkdir(parents=True, exist_ok=True)
-        target = cache_dir / f"{job_id}.glb"
-        part = cache_dir / f"{job_id}.glb.part"
+        remove_invalid_glb(target)
+        part = cache_dir / f"{job_id}.{uuid4().hex}.part"
 
-        async with httpx.AsyncClient(timeout=max(30.0, self.timeout_seconds), follow_redirects=True) as client:
-            response = await client.get(
-                state.remote_glb_url,
-                headers={"Authorization": f"Bearer {self.api_key}", "Accept": "model/gltf-binary,*/*"},
-            )
-            response.raise_for_status()
-            part.write_bytes(response.content)
+        try:
+            async with httpx.AsyncClient(timeout=max(30.0, self.timeout_seconds), follow_redirects=True) as client:
+                response = await client.get(
+                    state.remote_glb_url,
+                    headers={"Authorization": f"Bearer {self.api_key}", "Accept": "model/gltf-binary,*/*"},
+                )
+                response.raise_for_status()
+                part.write_bytes(response.content)
 
-        if target.exists():
-            target.unlink()
-        part.replace(target)
-        return target
+            if part.stat().st_size <= 0 or not validate_glb(part):
+                raise ValueError("Downloaded file is not a valid glTF binary")
+            part.replace(target)
+            if not validate_glb(target):
+                remove_invalid_glb(target)
+                raise ValueError("Cached GLB failed final validation")
+            return target
+        except httpx.HTTPError as exc:
+            remove_invalid_glb(target)
+            raise RuntimeError(f"GLB download failed: {exc}") from exc
+        finally:
+            try:
+                if part.exists() or part.is_symlink():
+                    part.unlink()
+            except OSError:
+                pass
 
     async def cancel(self, job_id: str, state: ProviderJobState) -> ProviderJobState:
         import httpx
@@ -263,7 +282,7 @@ def upstream_detail(response: Any) -> str:
 
 
 def build_provider_adapter(repo_root: Path) -> ProviderAdapter:
-    provider = os.getenv("UPSTREAM_3D_PROVIDER", "sample").strip().lower()
+    provider = os.getenv("UPSTREAM_3D_PROVIDER", "sample").strip().lower() or "sample"
     api_url = os.getenv("UPSTREAM_3D_API_URL", "").strip()
     api_key = os.getenv("UPSTREAM_3D_API_KEY", "").strip()
     sample_env = os.getenv("SAMPLE_GLB_PATH", "").strip()
@@ -275,7 +294,14 @@ def build_provider_adapter(repo_root: Path) -> ProviderAdapter:
     )
     sample_adapter = SampleGlbAdapter(sample_path)
 
-    if provider == "http" and api_url and api_key:
+    if provider == "sample":
+        return sample_adapter
+
+    if provider == "http":
+        if not api_url or not api_key:
+            raise ValueError(
+                "UPSTREAM_3D_PROVIDER=http requires UPSTREAM_3D_API_URL and UPSTREAM_3D_API_KEY."
+            )
         return ExternalHttp3DAdapter(api_url=api_url, api_key=api_key)
 
     if provider == "tripo":
@@ -315,7 +341,9 @@ def build_provider_adapter(repo_root: Path) -> ProviderAdapter:
             fallback_to_sample=fallback_to_sample,
         )
 
-    return sample_adapter
+    raise ValueError(
+        f"Unsupported UPSTREAM_3D_PROVIDER={provider!r}; expected sample, tripo, gradio, or http."
+    )
 
 
 try:

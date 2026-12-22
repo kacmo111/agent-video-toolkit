@@ -3,7 +3,7 @@ import base64
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
@@ -237,13 +237,33 @@ async def cancel_job(job_id: str, http_request: Request) -> GenerationJob:
     return with_model_url(job, http_request)
 
 
+@app.delete("/api/jobs/{job_id}/purge", status_code=status.HTTP_204_NO_CONTENT)
+async def purge_job(job_id: str) -> Response:
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    state = jobs.provider_state(job_id)
+    if state and job.status not in (JobStatus.READY, JobStatus.FAILED, JobStatus.CANCELLED):
+        try:
+            await provider.cancel(job_id, state)
+        except Exception:
+            pass
+
+    jobs.delete(job_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @app.get("/api/jobs/{job_id}/model.glb")
 async def get_model(job_id: str) -> FileResponse:
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status != JobStatus.READY:
-        raise HTTPException(status_code=409, detail="Model is not ready")
+        if job.status == JobStatus.FAILED:
+            code = job.error_code or "JOB_FAILED"
+            raise HTTPException(status_code=409, detail=f"Model is unavailable; job failed ({code}).")
+        raise HTTPException(status_code=409, detail=f"Model is not ready (job status: {job.status.value}).")
 
     state = jobs.provider_state(job_id)
     if state is None:
@@ -254,8 +274,14 @@ async def get_model(job_id: str) -> FileResponse:
     except (OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=502, detail=f"GLB unavailable: {exc}") from exc
 
-    if not path.is_file():
+    if not path.is_file() or path.stat().st_size <= 0:
         raise HTTPException(status_code=404, detail="GLB not found")
+    try:
+        with path.open("rb") as glb_file:
+            if glb_file.read(4) != b"glTF":
+                raise HTTPException(status_code=502, detail="GLB cache failed glTF validation")
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="GLB not readable") from exc
 
     return FileResponse(
         path,

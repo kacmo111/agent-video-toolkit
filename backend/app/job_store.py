@@ -8,6 +8,7 @@ from .models import CreateJobRequest, GenerationJob, JobAsset, JobStatus
 from .provider import ProviderAdapter, ProviderJobState
 from .gradio_glb_validation import (
     remove_invalid_glb,
+    remove_job_cache,
     validate_glb as validate_cached_glb,
 )
 
@@ -133,6 +134,18 @@ class JobStore:
 
     def set_task(self, job_id: str, task: asyncio.Task[None]) -> None:
         self._tasks[job_id] = task
+
+    def delete(self, job_id: str) -> bool:
+        task = self._tasks.pop(job_id, None)
+        if task and not task.done():
+            task.cancel()
+        with self._lock:
+            job = self._jobs.pop(job_id, None)
+            self._provider_states.pop(job_id, None)
+        if job is None:
+            return False
+        remove_job_cache(self._cache_dir, job_id)
+        return True
 
     def provider(self) -> ProviderAdapter:
         return self._provider

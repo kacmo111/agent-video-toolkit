@@ -78,6 +78,20 @@ export class HttpProvider implements ModelProvider {
     });
   }
 
+  async deleteJob(jobId: string): Promise<void> {
+    await this.request(this.jobsUrl(jobId, "purge"), {
+      method: "DELETE",
+      headers: { Accept: "application/json" },
+    });
+  }
+
+  async checkHealth(): Promise<void> {
+    await this.request(this.apiUrl("/health"), {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+  }
+
   private async request(url: string, init: RequestInit): Promise<Response> {
     const controller = new AbortController();
     const timeout = globalThis.setTimeout(() => controller.abort(), this.timeoutMs);
@@ -90,14 +104,24 @@ export class HttpProvider implements ModelProvider {
       }
       return response;
     } catch (error) {
-      if (error instanceof Error && /^HTTP_\d+:/.test(error.message)) throw error;
-      throw new Error("HTTP_NETWORK_ERROR");
+      if (error instanceof Error && /^HTTP_[A-Z0-9_]+:/.test(error.message)) throw error;
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new Error("HTTP_TIMEOUT: Backend did not respond in time. Check that the backend is running and retry.");
+      }
+      throw new Error("HTTP_NETWORK_ERROR: Backend is not reachable. Check that the backend is running and VITE_API_BASE_URL is correct.");
     } finally {
       globalThis.clearTimeout(timeout);
     }
   }
 
-  private jobsUrl(jobId?: string): string {
+  private jobsUrl(jobId?: string, action?: string): string {
+    const jobPath = jobId === undefined
+      ? "/jobs"
+      : `/jobs/${encodeURIComponent(jobId)}${action ? `/${action}` : ""}`;
+    return this.apiUrl(jobPath);
+  }
+
+  private apiUrl(path: string): string {
     if (!this.baseUrl) {
       throw new Error("HTTP_CONFIG_ERROR: Set VITE_API_BASE_URL or pass options.baseUrl.");
     }
@@ -114,8 +138,7 @@ export class HttpProvider implements ModelProvider {
 
     const configuredPath = url.pathname.replace(/\/+$/, "");
     const apiPath = configuredPath.endsWith("/api") ? configuredPath : `${configuredPath}/api`;
-    const jobPath = jobId === undefined ? "/jobs" : `/jobs/${encodeURIComponent(jobId)}`;
-    url.pathname = `${apiPath}${jobPath}`;
+    url.pathname = `${apiPath}${path}`;
     url.search = "";
     url.hash = "";
     return url.toString();
@@ -124,7 +147,7 @@ export class HttpProvider implements ModelProvider {
 
 async function readJobResponse(response: Response): Promise<Record<string, unknown>> {
   const payload: unknown = await response.json().catch(() => null);
-  if (!isRecord(payload) || typeof payload.id !== "string" || !isJobStatus(payload.status)) {
+  if (!isRecord(payload) || typeof payload.id !== "string" || !isSupportedStatus(payload.status)) {
     throw new Error("HTTP_RESPONSE_ERROR: Expected JSON containing an id and supported job status.");
   }
   return payload;
@@ -160,10 +183,14 @@ function normalizeJob(
   const prompt = typeof payload.prompt === "string" ? payload.prompt : fallback?.prompt ?? "";
   const quality = isQualityPreset(payload.quality) ? payload.quality : fallback?.quality ?? "standard";
   const style = isStylePreset(payload.style) ? payload.style : fallback?.style ?? "stylized";
-  const status = isJobStatus(payload.status) ? payload.status : "queued";
+  const rawStatus = optionalString(payload.status);
+  const status: JobStatus = rawStatus === "cancelled"
+    ? "failed"
+    : isJobStatus(rawStatus) ? rawStatus : "queued";
   const progress = typeof payload.progress === "number" && Number.isFinite(payload.progress)
     ? Math.max(0, Math.min(100, Math.round(payload.progress)))
     : status === "ready" ? 100 : 0;
+  const error = optionalString(payload.error) ?? (rawStatus === "cancelled" ? "Job cancelled." : undefined);
 
   return {
     id: payload.id as string,
@@ -177,8 +204,9 @@ function normalizeJob(
     imageThumbnail: optionalString(payload.imageThumbnail) ?? fallback?.imageThumbnail,
     status,
     progress,
-    modelUrl: optionalString(payload.modelUrl),
-    error: optionalString(payload.error),
+    modelUrl: status === "ready" ? optionalString(payload.modelUrl) : undefined,
+    error,
+    errorCode: optionalString(payload.errorCode) ?? optionalString(payload.error_code) ?? (rawStatus === "cancelled" ? "CANCELLED" : undefined),
   };
 }
 
@@ -201,6 +229,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isJobStatus(value: unknown): value is JobStatus {
   return value === "queued" || value === "processing" || value === "ready" || value === "failed";
+}
+
+function isSupportedStatus(value: unknown): value is JobStatus | "cancelled" {
+  return isJobStatus(value) || value === "cancelled";
 }
 
 function isGenerationMode(value: unknown): value is GenerationMode {

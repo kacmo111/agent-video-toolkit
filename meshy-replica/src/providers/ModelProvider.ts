@@ -27,12 +27,15 @@ export interface ModelJob {
   progress: number;
   modelUrl?: string;
   error?: string;
+  errorCode?: string;
 }
 
 export interface ModelProvider {
   createJob(input: GenerationInput): Promise<ModelJob>;
   getJob(jobId: string, fallback?: ModelJob): Promise<ModelJob>;
   cancelJob(jobId: string): Promise<void>;
+  deleteJob(jobId: string): Promise<void>;
+  checkHealth(): Promise<void>;
 }
 
 const DEMO_MODEL_URL = "/samples/demo.glb";
@@ -113,6 +116,15 @@ export class MockProvider implements ModelProvider {
 
   async cancelJob(jobId: string): Promise<void> {
     this.cancelledJobs.add(jobId);
+  }
+
+  async deleteJob(jobId: string): Promise<void> {
+    this.jobs.delete(jobId);
+    this.cancelledJobs.delete(jobId);
+  }
+
+  async checkHealth(): Promise<void> {
+    return;
   }
 
   private remember(job: ModelJob): ModelJob {

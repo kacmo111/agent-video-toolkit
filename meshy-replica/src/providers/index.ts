@@ -4,13 +4,13 @@ import { MockProvider, type ModelProvider } from "./ModelProvider";
 const selectedProvider = (
   import.meta.env.VITE_MODEL_PROVIDER ??
   import.meta.env.VITE_PROVIDER ??
-  "mock"
+  "http"
 ).trim().toLowerCase();
 
 /**
- * Provider switch lives here. Set VITE_MODEL_PROVIDER=mock or http in .env,
- * or change the default branch below.
+ * Provider switch lives here. The default is the real HTTP backend.
+ * Set VITE_MODEL_PROVIDER=mock only for an explicit local demo.
  */
-export const modelProvider: ModelProvider = selectedProvider === "http"
-  ? new HttpProvider()
-  : new MockProvider();
+export const modelProvider: ModelProvider = selectedProvider === "mock"
+  ? new MockProvider()
+  : new HttpProvider();
