@@ -36,7 +36,7 @@ export default function App() {
       try {
         const updates = await Promise.all(activeJobs.map(async (job) => {
           try {
-            return await modelProvider.poll(job);
+            return await modelProvider.getJob(job.id, job);
           } catch (error) {
             return {
               ...job,
@@ -110,6 +110,18 @@ export default function App() {
     }
   }
 
+  async function cancelJob(job: ModelJob) {
+    setSubmissionError("");
+    try {
+      await modelProvider.cancelJob(job.id);
+      setJobs((current) => current.map((item) => item.id === job.id
+        ? { ...item, status: "failed", progress: 0, updatedAt: Date.now(), error: "Job cancelled." }
+        : item));
+    } catch (error) {
+      setSubmissionError(errorMessage(error));
+    }
+  }
+
   function clearJobs() {
     setJobs([]);
     setSelectedId("");
@@ -159,6 +171,7 @@ export default function App() {
           downloadError={downloadError}
           onSelect={setSelectedId}
           onDownload={downloadModel}
+          onCancel={cancelJob}
           onClear={clearJobs}
         />
       </main>

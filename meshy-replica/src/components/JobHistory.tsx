@@ -8,10 +8,11 @@ interface JobHistoryProps {
   downloadError?: string;
   onSelect: (id: string) => void;
   onDownload: (job: ModelJob) => Promise<void>;
+  onCancel: (job: ModelJob) => Promise<void>;
   onClear: () => void;
 }
 
-export function JobHistory({ jobs, selectedId, downloadError, onSelect, onDownload, onClear }: JobHistoryProps) {
+export function JobHistory({ jobs, selectedId, downloadError, onSelect, onDownload, onCancel, onClear }: JobHistoryProps) {
   const [downloadingId, setDownloadingId] = useState<string>();
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
@@ -69,6 +70,7 @@ export function JobHistory({ jobs, selectedId, downloadError, onSelect, onDownlo
               isDownloading={downloadingId === job.id}
               onSelect={() => onSelect(job.id)}
               onDownload={() => void download(job)}
+              onCancel={() => void onCancel(job)}
             />
           ))
         )}
@@ -88,12 +90,14 @@ function JobCard({
   isDownloading,
   onSelect,
   onDownload,
+  onCancel,
 }: {
   job: ModelJob;
   selected: boolean;
   isDownloading: boolean;
   onSelect: () => void;
   onDownload: () => void;
+  onCancel: () => void;
 }) {
   return (
     <article className={`group rounded-xl border transition ${selected ? "border-studio-accent/50 bg-studio-accent/5" : "border-studio-border bg-studio-base hover:border-studio-border/80"}`}>
@@ -111,9 +115,12 @@ function JobCard({
           </div>
         </div>
       </button>
-      {job.status === "processing" && (
-        <div className="px-3 pb-3">
-          <div className="h-1 overflow-hidden rounded-full bg-studio-raised"><div className="h-full rounded-full bg-studio-accent transition-all" style={{ width: `${job.progress}%` }} /></div>
+      {(job.status === "queued" || job.status === "processing") && (
+        <div className="flex items-center gap-2 px-3 pb-3">
+          {job.status === "processing" && (
+            <div className="h-1 flex-1 overflow-hidden rounded-full bg-studio-raised"><div className="h-full rounded-full bg-studio-accent transition-all" style={{ width: `${job.progress}%` }} /></div>
+          )}
+          <button type="button" onClick={onCancel} className="ml-auto rounded-md px-2 py-1 text-[10px] text-studio-danger hover:bg-studio-danger/10">Cancel job</button>
         </div>
       )}
       {job.status === "ready" && (

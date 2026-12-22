@@ -1,4 +1,5 @@
-import { HttpProvider, MockProvider, type ModelProvider } from "./ModelProvider";
+import { HttpProvider } from "./HttpProvider";
+import { MockProvider, type ModelProvider } from "./ModelProvider";
 
 const selectedProvider = import.meta.env.VITE_MODEL_PROVIDER?.trim().toLowerCase() ?? "mock";
 
