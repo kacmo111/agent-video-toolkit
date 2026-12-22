@@ -136,7 +136,12 @@ playwright/recordings/*.mp4
 # Backend & proot-distro artifacts
 backend/.venv/
 backend/.venv-proot/
+backend/cache/
 backend/__pycache__/
 backend/*.log
 backend/*.pid
 *.proot-tmp
+# Local experiments & agent scratch
+android-vpn/
+replica/
+.claude/skills/replica-*/

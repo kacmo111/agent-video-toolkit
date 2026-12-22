@@ -31,6 +31,6 @@ def get_settings() -> Settings:
     return Settings(
         allowed_origins=origins,
         sample_glb_path=sample_glb_path,
-        external_3d_api_url=os.getenv("EXTERNAL_3D_API_URL", "").strip(),
-        external_3d_api_key=os.getenv("EXTERNAL_3D_API_KEY", "").strip(),
+        external_3d_api_url=os.getenv("UPSTREAM_3D_API_URL", "").strip(),
+        external_3d_api_key=os.getenv("UPSTREAM_3D_API_KEY", "").strip(),
     )

@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,12 +9,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from .config import get_settings
 from .job_store import JobStore
 from .models import CreateJobRequest, GenerationJob, JobStatus
+from .provider import ProviderJobState, build_provider_adapter
 
 
-
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 settings = get_settings()
-sample_glb = settings.sample_glb_path
-jobs = JobStore(sample_glb)
+provider = build_provider_adapter(REPO_ROOT)
+cache_dir = REPO_ROOT / "backend" / "cache"
+jobs = JobStore(REPO_ROOT, cache_dir, provider)
 
 
 @asynccontextmanager
@@ -44,45 +47,47 @@ async def create_job(request: CreateJobRequest) -> GenerationJob:
         raise HTTPException(status_code=422, detail="image_base64 is required for image-to-3d")
 
     job = jobs.create(request)
+    state = await provider.submit(job.id, {
+        "id": job.id,
+        "mode": request.mode.value,
+        "prompt": request.prompt,
+        "quality": request.quality,
+        "style": request.style,
+    })
+    jobs.set_provider_state(job.id, state)
     task = asyncio.create_task(process_job(job.id))
     jobs.set_task(job.id, task)
-    return job
+    return jobs.get(job.id) or job
 
 
 async def process_job(job_id: str) -> None:
-    jobs.update(job_id, status=JobStatus.PROCESSING, progress=15)
-
-    for progress in (35, 60, 82):
-        await asyncio.sleep(1.0)
+    while True:
         current = jobs.get(job_id)
-        if current is None or current.status in (JobStatus.CANCELLED, JobStatus.FAILED):
+        state = jobs.provider_state(job_id)
+        if current is None or state is None:
             return
-        jobs.update(job_id, status=JobStatus.PROCESSING, progress=progress)
+        if current.status in (JobStatus.CANCELLED, JobStatus.FAILED, JobStatus.READY):
+            return
 
-    await asyncio.sleep(0.8)
-    current = jobs.get(job_id)
-    if current is None or current.status in (JobStatus.CANCELLED, JobStatus.FAILED):
-        return
+        state = await provider.poll(job_id, state)
+        jobs.set_provider_state(job_id, state)
 
-    if not jobs.sample_exists():
-        jobs.update(
-            job_id,
-            status=JobStatus.FAILED,
-            progress=0,
-            asset=None,
-            error="Demo GLB not found at the configured SAMPLE_GLB_PATH.",
-        )
-        return
+        if state.status in {"ready", "failed", "cancelled"}:
+            if state.status == "ready":
+                try:
+                    await provider.ensure_glb(job_id, state, jobs.cache_dir())
+                except (OSError, ValueError, RuntimeError) as exc:
+                    jobs.set_provider_state(job_id, ProviderJobState(
+                        status="failed",
+                        progress=0,
+                        remote_id=state.remote_id,
+                        remote_glb_url=state.remote_glb_url,
+                        error_code="GLB_DOWNLOAD_FAILED",
+                        error_message=str(exc),
+                    ))
+            return
 
-    asset = jobs.ready_asset()
-    asset.glb_url = f"/api/jobs/{job_id}/model.glb"
-    jobs.update(
-        job_id,
-        status=JobStatus.READY,
-        progress=100,
-        asset=asset,
-        error=None,
-    )
+        await asyncio.sleep(1.0)
 
 
 @app.get("/api/jobs/{job_id}", response_model=GenerationJob)
@@ -90,14 +95,28 @@ async def get_job(job_id: str) -> GenerationJob:
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+
+    state = jobs.provider_state(job_id)
+    if state and job.status not in (JobStatus.CANCELLED, JobStatus.FAILED, JobStatus.READY):
+        state = await provider.poll(job_id, state)
+        job = jobs.set_provider_state(job_id, state) or job
+
     return job
 
 
 @app.delete("/api/jobs/{job_id}", response_model=GenerationJob)
 async def cancel_job(job_id: str) -> GenerationJob:
-    job = jobs.cancel(job_id)
+    job = jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+
+    state = jobs.provider_state(job_id)
+    if state:
+        state = await provider.cancel(job_id, state)
+        job = jobs.set_provider_state(job_id, state) or job
+    else:
+        job = jobs.cancel(job_id) or job
+
     return job
 
 
@@ -109,9 +128,17 @@ async def get_model(job_id: str) -> FileResponse:
     if job.status != JobStatus.READY:
         raise HTTPException(status_code=409, detail="Model is not ready")
 
-    path = jobs.sample_glb_path()
+    state = jobs.provider_state(job_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Provider state not found")
+
+    try:
+        path = await provider.ensure_glb(job_id, state, jobs.cache_dir())
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=f"GLB unavailable: {exc}") from exc
+
     if not path.is_file():
-        raise HTTPException(status_code=404, detail="Demo GLB not found")
+        raise HTTPException(status_code=404, detail="GLB not found")
 
     return FileResponse(
         path,

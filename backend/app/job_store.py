@@ -5,14 +5,23 @@ from threading import Lock
 from uuid import uuid4
 
 from .models import CreateJobRequest, GenerationJob, JobAsset, JobStatus
+from .provider import ProviderAdapter, ProviderJobState
 
 
 class JobStore:
-    def __init__(self, sample_glb_path: Path) -> None:
+    def __init__(
+        self,
+        repo_root: Path,
+        cache_dir: Path,
+        provider: ProviderAdapter,
+    ) -> None:
         self._jobs: dict[str, GenerationJob] = {}
+        self._provider_states: dict[str, ProviderJobState] = {}
         self._lock = Lock()
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._sample_glb_path = sample_glb_path.resolve()
+        self._cache_dir = cache_dir.resolve()
+        self._provider = provider
+        self._repo_root = repo_root.resolve()
 
     def create(self, request: CreateJobRequest) -> GenerationJob:
         now = datetime.now(timezone.utc)
@@ -29,12 +38,51 @@ class JobStore:
         )
         with self._lock:
             self._jobs[job.id] = job
+            self._provider_states[job.id] = ProviderJobState(status="queued", progress=5)
         return job.model_copy(deep=True)
 
     def get(self, job_id: str) -> GenerationJob | None:
         with self._lock:
             job = self._jobs.get(job_id)
             return job.model_copy(deep=True) if job else None
+
+    def provider_state(self, job_id: str) -> ProviderJobState | None:
+        with self._lock:
+            state = self._provider_states.get(job_id)
+            return ProviderJobState(
+                status=state.status,
+                progress=state.progress,
+                remote_id=state.remote_id,
+                remote_glb_url=state.remote_glb_url,
+                error_code=state.error_code,
+                error_message=state.error_message,
+            ) if state else None
+
+    def set_provider_state(self, job_id: str, state: ProviderJobState) -> GenerationJob | None:
+        status_value = map_status(state.status)
+        error = state.error_message or (state.error_code if state.error_code else None)
+        asset = None
+
+        if status_value == JobStatus.READY:
+            asset = JobAsset(glb_url=f"/api/jobs/{job_id}/model.glb")
+
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            job = job.model_copy(
+                update={
+                    "status": status_value,
+                    "progress": max(0, min(100, state.progress)),
+                    "asset": asset,
+                    "error": error,
+                    "updated_at": datetime.now(timezone.utc),
+                },
+                deep=True,
+            )
+            self._jobs[job_id] = job
+            self._provider_states[job.id] = state
+            return job.model_copy(deep=True)
 
     def update(self, job_id: str, **changes: object) -> GenerationJob | None:
         with self._lock:
@@ -57,18 +105,24 @@ class JobStore:
             error="Job cancelled.",
         )
 
-    def sample_glb_path(self) -> Path:
-        return self._sample_glb_path
-
-    def sample_exists(self) -> bool:
-        return self._sample_glb_path.is_file()
-
     def set_task(self, job_id: str, task: asyncio.Task[None]) -> None:
         self._tasks[job_id] = task
 
-    def has_task(self, job_id: str) -> bool:
-        task = self._tasks.get(job_id)
-        return task is not None and not task.done()
+    def provider(self) -> ProviderAdapter:
+        return self._provider
 
-    def ready_asset(self) -> JobAsset:
-        return JobAsset(glb_url="/api/jobs/{job_id}/model.glb")
+    def cache_dir(self) -> Path:
+        return self._cache_dir
+
+
+def map_status(status: str) -> JobStatus:
+    try:
+        return JobStatus(status)
+    except ValueError:
+        if status in {"succeeded", "success", "completed"}:
+            return JobStatus.READY
+        if status in {"pending", "running", "generating"}:
+            return JobStatus.PROCESSING
+        if status in {"canceled"}:
+            return JobStatus.CANCELLED
+        return JobStatus.FAILED
