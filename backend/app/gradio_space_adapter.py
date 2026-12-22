@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .provider import ProviderAdapter, ProviderJobState
+from .gradio_glb_validation import (
+    atomically_copy_validated_glb,
+    remove_invalid_glb,
+    validate_glb,
+)
 
 
 @dataclass
@@ -15,6 +20,7 @@ class GradioJobRuntime:
     future: asyncio.Future[ProviderJobState] | None = None
     thread_task: asyncio.Task[ProviderJobState] | None = None
     state: ProviderJobState = field(default_factory=ProviderJobState)
+    use_fallback: bool = False
 
 
 class GradioSpaceAdapter(ProviderAdapter):
@@ -46,7 +52,7 @@ class GradioSpaceAdapter(ProviderAdapter):
                 error_message="TRELLIS.2 adapter requires image-to-3d mode.",
             )
             if self.fallback:
-                return await self.fallback.submit(job_id, payload)
+                return await self._submit_fallback(job_id, payload)
             return state
 
         image_base64 = payload.get("image_base64")
@@ -58,7 +64,7 @@ class GradioSpaceAdapter(ProviderAdapter):
                 error_message="image_base64 is required for TRELLIS.2 image-to-3d generation.",
             )
             if self.fallback:
-                return await self.fallback.submit(job_id, payload)
+                return await self._submit_fallback(job_id, payload)
             return state
 
         if not self.space_id:
@@ -69,7 +75,7 @@ class GradioSpaceAdapter(ProviderAdapter):
                 error_message="HF_SPACE_ID is not configured.",
             )
             if self.fallback:
-                return await self.fallback.submit(job_id, payload)
+                return await self._submit_fallback(job_id, payload)
             return state
 
         runtime = GradioJobRuntime(state=ProviderJobState(status="queued", progress=5))
@@ -82,11 +88,21 @@ class GradioSpaceAdapter(ProviderAdapter):
         self._runtimes[job_id] = runtime
         return runtime.state
 
+    async def _submit_fallback(self, job_id: str, payload: Mapping[str, Any]) -> ProviderJobState:
+        runtime = GradioJobRuntime(state=ProviderJobState(status="queued", progress=5), use_fallback=True)
+        runtime.state = await self.fallback.submit(job_id, payload)  # type: ignore[union-attr]
+        self._runtimes[job_id] = runtime
+        return runtime.state
+
     async def poll(self, job_id: str, state: ProviderJobState) -> ProviderJobState:
         runtime = self._runtimes.get(job_id)
         if job_id in self._cancelled:
             return ProviderJobState(status="cancelled", progress=0, remote_id=job_id)
         if runtime is None:
+            return state
+        if runtime.use_fallback:
+            state = await self.fallback.poll(job_id, state)  # type: ignore[union-attr]
+            runtime.state = state
             return state
 
         task = runtime.thread_task
@@ -103,6 +119,17 @@ class GradioSpaceAdapter(ProviderAdapter):
                     error_code="GRADIO_GENERATION_FAILED",
                     error_message=str(exc),
                 )
+            if final_state.status == "ready":
+                target = self.repo_root / "backend" / "cache" / f"{job_id}.glb"
+                if not validate_glb(target):
+                    remove_invalid_glb(target)
+                    final_state = ProviderJobState(
+                        status="failed",
+                        progress=0,
+                        remote_id=job_id,
+                        error_code="GLB_DOWNLOAD_FAILED",
+                        error_message="TRELLIS.2 result has no valid cached GLB.",
+                    )
             runtime.state = final_state
             return final_state
 
@@ -112,6 +139,10 @@ class GradioSpaceAdapter(ProviderAdapter):
             progress=max(progress, 8),
             remote_id=job_id,
         )
+
+        target = self.repo_root / "backend" / "cache" / f"{job_id}.glb"
+        if not validate_glb(target):
+            remove_invalid_glb(target)
         return runtime.state
 
     async def ensure_glb(
@@ -122,22 +153,24 @@ class GradioSpaceAdapter(ProviderAdapter):
     ) -> Path:
         cache_dir.mkdir(parents=True, exist_ok=True)
         target = cache_dir / f"{job_id}.glb"
-        if target.is_file() and target.stat().st_size > 0:
+        runtime = self._runtimes.get(job_id)
+        if runtime and runtime.use_fallback:
+            return await self.fallback.ensure_glb(job_id, state, cache_dir)  # type: ignore[union-attr]
+
+        if validate_glb(target):
             return target
 
-        runtime = self._runtimes.get(job_id)
-        if runtime and runtime.state.status == "ready":
-            generated = runtime.state.remote_glb_url
-            if generated:
-                candidate = Path(generated)
-                if candidate.is_file() and candidate.stat().st_size > 0:
-                    return atomically_copy(candidate, target)
+        remove_invalid_glb(target)
+        if state.status == "ready":
+            raise FileNotFoundError("TRELLIS.2 ready state has no validated cached GLB")
 
         raise FileNotFoundError("TRELLIS.2 GLB is not cached yet")
 
     async def cancel(self, job_id: str, state: ProviderJobState) -> ProviderJobState:
         self._cancelled.add(job_id)
         runtime = self._runtimes.get(job_id)
+        if runtime and runtime.use_fallback and self.fallback:
+            return await self.fallback.cancel(job_id, state)
         if runtime and runtime.thread_task and not runtime.thread_task.done():
             runtime.thread_task.cancel()
         return ProviderJobState(status="cancelled", progress=0, remote_id=job_id)
@@ -147,7 +180,19 @@ class GradioSpaceAdapter(ProviderAdapter):
         if runtime is None:
             return
         try:
-            runtime.state = task.result()
+            final_state = task.result()
+            if final_state.status == "ready":
+                target = self.repo_root / "backend" / "cache" / f"{job_id}.glb"
+                if not validate_glb(target):
+                    remove_invalid_glb(target)
+                    final_state = ProviderJobState(
+                        status="failed",
+                        progress=0,
+                        remote_id=job_id,
+                        error_code="GLB_DOWNLOAD_FAILED",
+                        error_message="TRELLIS.2 result has no valid cached GLB.",
+                    )
+            runtime.state = final_state
         except asyncio.CancelledError:
             runtime.state = ProviderJobState(status="cancelled", progress=0, remote_id=job_id)
         except Exception as exc:
@@ -167,7 +212,7 @@ class GradioSpaceAdapter(ProviderAdapter):
     ) -> ProviderJobState:
         loop = asyncio.get_running_loop()
         try:
-            return await loop.run_in_executor(
+            result = await loop.run_in_executor(
                 None,
                 self._generate_in_thread,
                 job_id,
@@ -177,17 +222,21 @@ class GradioSpaceAdapter(ProviderAdapter):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            if self.fallback:
-                fallback_state = await self.fallback.submit(job_id, payload)
-                if fallback_state.status != "failed":
-                    return fallback_state
-            return ProviderJobState(
+            error_code, error_message = classify_gradio_error(exc)
+            result = ProviderJobState(
                 status="failed",
                 progress=0,
                 remote_id=job_id,
-                error_code="GRADIO_GENERATION_FAILED",
-                error_message=str(exc),
+                error_code=error_code,
+                error_message=error_message,
             )
+
+        if result.status == "failed" and self.fallback:
+            runtime = self._runtimes.get(job_id)
+            if runtime:
+                runtime.use_fallback = True
+            return await self._submit_fallback(job_id, payload)
+        return result
 
     def _generate_in_thread(
         self,
@@ -224,14 +273,12 @@ class GradioSpaceAdapter(ProviderAdapter):
         input_path.write_bytes(decoded)
 
         try:
-            client_kwargs: dict[str, Any] = {"token": self.token} if self.token else {}
             client = Client(self.space_id, hf_token=self.token) if self.token else Client(self.space_id)
 
             # TRELLIS.2 public API: preprocess, then generate GLB.
             preprocessed = client.predict(
                 handle_file(str(input_path)),
                 api_name="/preprocess_image",
-                hf_token=self.token,
             )
 
             glb_result = client.predict(
@@ -253,7 +300,6 @@ class GradioSpaceAdapter(ProviderAdapter):
                 300000,
                 2048,
                 api_name="/generate_glb",
-                hf_token=self.token,
             )
 
             glb_candidate = find_glb_output(glb_result)
@@ -261,15 +307,42 @@ class GradioSpaceAdapter(ProviderAdapter):
                 source = resolve_gradio_file(glb_candidate)
                 if source:
                     target = cache_dir / f"{job_id}.glb"
-                    atomically_copy(source, target)
+                    try:
+                        atomically_copy_validated_glb(source, target)
+                    except (OSError, ValueError) as exc:
+                        return ProviderJobState(
+                            status="failed",
+                            progress=0,
+                            remote_id=job_id,
+                            error_code="GLB_DOWNLOAD_FAILED",
+                            error_message=str(exc),
+                        )
+                    if validate_glb(target):
+                        return ProviderJobState(
+                            status="ready",
+                            progress=100,
+                            remote_id=job_id,
+                            remote_glb_url=f"/api/jobs/{job_id}/model.glb",
+                        )
+                    remove_invalid_glb(target)
                     return ProviderJobState(
-                        status="ready",
-                        progress=100,
+                        status="failed",
+                        progress=0,
                         remote_id=job_id,
-                        remote_glb_url=f"/api/jobs/{job_id}/model.glb",
+                        error_code="GLB_DOWNLOAD_FAILED",
+                        error_message="TRELLIS.2 output failed GLB validation.",
                     )
 
             raise RuntimeError("TRELLIS.2 returned no downloadable .glb file")
+        except Exception as exc:
+            error_code, error_message = classify_gradio_error(exc)
+            return ProviderJobState(
+                status="failed",
+                progress=0,
+                remote_id=job_id,
+                error_code=error_code,
+                error_message=error_message,
+            )
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -292,6 +365,28 @@ def decode_image(image_base64: str) -> bytes | None:
         if not (decoded.startswith(b"RIFF") and decoded[8:12] == b"WEBP"):
             return None
     return decoded
+
+
+def classify_gradio_error(exc: Exception) -> tuple[str, str]:
+    text = str(exc)
+    lower = text.lower()
+    if any(token in lower for token in (
+        "exceeded",
+        "quota",
+        "zero gpu",
+        "zerogpu",
+        "rate limit",
+        "gpu duration",
+        "subscribe to hugging face pro",
+    )):
+        return "HF_QUOTA_ERROR", "Hugging Face Space quota or ZeroGPU limit was reached."
+    if any(token in lower for token in ("401", "403", "unauthorized", "invalid token", "invalid hf_token")):
+        return "HF_AUTH_ERROR", "Hugging Face token is missing or invalid."
+    if any(token in lower for token in ("timeout", "timed out", "network", "connection", "dns", "connect")):
+        return "UPSTREAM_NETWORK_ERROR", "Could not reach or complete the Hugging Face Space request."
+    if "glb" in lower:
+        return "GLB_DOWNLOAD_FAILED", "TRELLIS.2 did not return a valid GLB output."
+    return "GRADIO_GENERATION_FAILED", text or "TRELLIS.2 generation failed."
 
 
 def find_glb_output(result: Any) -> Path | str | None:
@@ -349,8 +444,6 @@ def discover_api_names(client: Any) -> tuple[str, ...]:
 
 
 def atomically_copy(source: Path, target: Path) -> Path:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_suffix(".glb.part")
-    shutil.copyfile(source, part)
-    part.replace(target)
-    return target
+    from .gradio_glb_validation import atomically_copy_validated_glb
+
+    return atomically_copy_validated_glb(source, target)

@@ -6,6 +6,10 @@ from uuid import uuid4
 
 from .models import CreateJobRequest, GenerationJob, JobAsset, JobStatus
 from .provider import ProviderAdapter, ProviderJobState
+from .gradio_glb_validation import (
+    remove_invalid_glb,
+    validate_glb as validate_cached_glb,
+)
 
 
 class JobStore:
@@ -60,11 +64,32 @@ class JobStore:
 
     def set_provider_state(self, job_id: str, state: ProviderJobState) -> GenerationJob | None:
         status_value = map_status(state.status)
+        progress = max(0, min(100, state.progress))
         error = state.error_message or (state.error_code if state.error_code else None)
+        error_code = state.error_code
         asset = None
+        effective_state = state
 
         if status_value == JobStatus.READY:
-            asset = JobAsset(glb_url=f"/api/jobs/{job_id}/model.glb")
+            cache_path = self._cache_dir / f"{job_id}.glb"
+            if validate_cached_glb(cache_path):
+                asset = JobAsset(glb_url=f"/api/jobs/{job_id}/model.glb")
+                error = None
+                error_code = None
+            else:
+                remove_invalid_glb(cache_path)
+                status_value = JobStatus.FAILED
+                progress = 0
+                error = "TRELLIS.2 result has no valid cached GLB."
+                error_code = "GLB_DOWNLOAD_FAILED"
+                effective_state = ProviderJobState(
+                    status="failed",
+                    progress=0,
+                    remote_id=state.remote_id,
+                    remote_glb_url=None,
+                    error_code="GLB_DOWNLOAD_FAILED",
+                    error_message=error,
+                )
 
         with self._lock:
             job = self._jobs.get(job_id)
@@ -73,15 +98,16 @@ class JobStore:
             job = job.model_copy(
                 update={
                     "status": status_value,
-                    "progress": max(0, min(100, state.progress)),
+                    "progress": progress,
                     "asset": asset,
                     "error": error,
+                    "error_code": error_code,
                     "updated_at": datetime.now(timezone.utc),
                 },
                 deep=True,
             )
             self._jobs[job_id] = job
-            self._provider_states[job.id] = state
+            self._provider_states[job.id] = effective_state
             return job.model_copy(deep=True)
 
     def update(self, job_id: str, **changes: object) -> GenerationJob | None:

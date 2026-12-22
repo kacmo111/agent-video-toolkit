@@ -53,6 +53,7 @@ async def create_job(request: CreateJobRequest) -> GenerationJob:
         "prompt": request.prompt,
         "quality": request.quality,
         "style": request.style,
+        "image_base64": request.image_base64,
     })
     jobs.set_provider_state(job.id, state)
     task = asyncio.create_task(process_job(job.id))
@@ -70,18 +71,43 @@ async def process_job(job_id: str) -> None:
             return
 
         state = await provider.poll(job_id, state)
+
+        if state.status == "ready":
+            try:
+                glb_path = await provider.ensure_glb(job_id, state, jobs.cache_dir())
+                if not glb_path.is_file() or glb_path.stat().st_size <= 0:
+                    raise ValueError("GLB cache file is empty")
+                with glb_path.open("rb") as glb_file:
+                    if glb_file.read(4) != b"glTF":
+                        raise ValueError("GLB cache file failed glTF magic validation")
+            except (OSError, ValueError, RuntimeError) as exc:
+                state = ProviderJobState(
+                    status="failed",
+                    progress=0,
+                    remote_id=state.remote_id,
+                    remote_glb_url=None,
+                    error_code="GLB_DOWNLOAD_FAILED",
+                    error_message=str(exc),
+                )
+
         jobs.set_provider_state(job_id, state)
 
         if state.status in {"ready", "failed", "cancelled"}:
             if state.status == "ready":
                 try:
-                    await provider.ensure_glb(job_id, state, jobs.cache_dir())
+                    glb_path = await provider.ensure_glb(job_id, state, jobs.cache_dir())
+                    if not glb_path.is_file() or glb_path.stat().st_size <= 0:
+                        raise ValueError("GLB cache file is empty")
+                    with glb_path.open("rb") as glb_file:
+                        if glb_file.read(4) != b"glTF":
+                            raise ValueError("GLB cache file failed glTF magic validation")
+                    glb_path.parent.mkdir(parents=True, exist_ok=True)
                 except (OSError, ValueError, RuntimeError) as exc:
                     jobs.set_provider_state(job_id, ProviderJobState(
                         status="failed",
                         progress=0,
                         remote_id=state.remote_id,
-                        remote_glb_url=state.remote_glb_url,
+                        remote_glb_url=None,
                         error_code="GLB_DOWNLOAD_FAILED",
                         error_message=str(exc),
                     ))
@@ -99,7 +125,44 @@ async def get_job(job_id: str) -> GenerationJob:
     state = jobs.provider_state(job_id)
     if state and job.status not in (JobStatus.CANCELLED, JobStatus.FAILED, JobStatus.READY):
         state = await provider.poll(job_id, state)
+
+        if state.status == "ready":
+            try:
+                glb_path = await provider.ensure_glb(job_id, state, jobs.cache_dir())
+                if not glb_path.is_file() or glb_path.stat().st_size <= 0:
+                    raise ValueError("GLB cache file is empty")
+                with glb_path.open("rb") as glb_file:
+                    if glb_file.read(4) != b"glTF":
+                        raise ValueError("GLB cache file failed glTF magic validation")
+            except (OSError, ValueError, RuntimeError) as exc:
+                state = ProviderJobState(
+                    status="failed",
+                    progress=0,
+                    remote_id=state.remote_id,
+                    remote_glb_url=None,
+                    error_code="GLB_DOWNLOAD_FAILED",
+                    error_message=str(exc),
+                )
+
         job = jobs.set_provider_state(job_id, state) or job
+
+        if state.status == "ready":
+            try:
+                glb_path = await provider.ensure_glb(job_id, state, jobs.cache_dir())
+                if not glb_path.is_file() or glb_path.stat().st_size <= 0:
+                    raise ValueError("GLB cache file is empty")
+                with glb_path.open("rb") as glb_file:
+                    if glb_file.read(4) != b"glTF":
+                        raise ValueError("GLB cache file failed glTF magic validation")
+            except (OSError, ValueError, RuntimeError) as exc:
+                job = jobs.set_provider_state(job_id, ProviderJobState(
+                    status="failed",
+                    progress=0,
+                    remote_id=state.remote_id,
+                    remote_glb_url=None,
+                    error_code="GLB_DOWNLOAD_FAILED",
+                    error_message=str(exc),
+                )) or job
 
     return job
 

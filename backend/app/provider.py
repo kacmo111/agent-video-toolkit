@@ -74,7 +74,9 @@ class SampleGlbAdapter(ProviderAdapter):
         if not self.sample_path.is_file():
             raise FileNotFoundError("Demo GLB not found")
         cache_dir.mkdir(parents=True, exist_ok=True)
-        return self.sample_path
+        from .gradio_glb_validation import atomically_copy_validated_glb
+
+        return atomically_copy_validated_glb(self.sample_path, cache_dir / f"{job_id}.glb")
 
     async def cancel(self, job_id: str, state: ProviderJobState) -> ProviderJobState:
         return ProviderJobState(

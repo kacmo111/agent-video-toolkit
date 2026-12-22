@@ -50,3 +50,4 @@ class GenerationJob(BaseModel):
     progress: int = Field(ge=0, le=100)
     asset: JobAsset | None = None
     error: str | None = None
+    error_code: str | None = None
