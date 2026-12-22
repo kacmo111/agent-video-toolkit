@@ -212,5 +212,6 @@ async def get_model(job_id: str) -> FileResponse:
 
 
 @app.get("/health")
+@app.get("/api/health", include_in_schema=False)
 async def health() -> dict[str, str]:
     return {"status": "ok"}
