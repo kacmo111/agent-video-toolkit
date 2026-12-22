@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Box, CircleHelp, Sparkles } from "lucide-react";
 import { JobHistory } from "./components/JobHistory";
-import { ModelViewport } from "./components/ModelViewport";
 import { StudioControls } from "./components/StudioControls";
+import type { ModelJob } from "./providers/ModelProvider";
+
+const ModelViewport = lazy(() => import("./components/ModelViewport").then((module) => ({ default: module.ModelViewport })));
 import { modelProvider } from "./providers";
-import { MockProvider, type GenerationInput, type ModelJob } from "./providers/ModelProvider";
+import { MockProvider, type GenerationInput } from "./providers/ModelProvider";
 import { loadJobs, persistJobs } from "./lib/storage";
 
 const isMockProvider = modelProvider instanceof MockProvider;
@@ -148,7 +150,9 @@ export default function App() {
 
       <main className="grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-[minmax(280px,330px)_minmax(0,1fr)_minmax(280px,320px)]">
         <StudioControls isSubmitting={isSubmitting} onGenerate={generate} />
-        <ModelViewport job={selectedJob} />
+        <Suspense fallback={<section className="flex min-h-[420px] min-w-0 flex-1 items-center justify-center bg-studio-base p-8 text-sm text-studio-muted lg:min-h-0" aria-label="3D model viewport" aria-busy="true">Loading 3D viewer tools…</section>}>
+          <ModelViewport job={selectedJob} />
+        </Suspense>
         <JobHistory
           jobs={jobs}
           selectedId={selectedJob?.id}
