@@ -133,3 +133,10 @@ playwright/recordings/*.mp4
 
 # Kiro CLI generated skills/steering (scripts/migrate_to_kiro.py)
 .kiro/
+# Backend & proot-distro artifacts
+backend/.venv/
+backend/.venv-proot/
+backend/__pycache__/
+backend/*.log
+backend/*.pid
+*.proot-tmp
