@@ -1,7 +1,8 @@
 import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
-import { Sparkles, Upload, X } from "lucide-react";
+import { Image as ImageIcon, Sparkles, Type, Upload, X } from "lucide-react";
 import type {
   GenerationInput,
+  GenerationMode,
   QualityPreset,
   StylePreset,
 } from "../providers/ModelProvider";
@@ -16,6 +17,7 @@ interface StudioControlsProps {
 
 export function StudioControls({ isSubmitting, onGenerate }: StudioControlsProps) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const [mode, setMode] = useState<GenerationMode>("image");
   const [prompt, setPrompt] = useState("");
   const [quality, setQuality] = useState<QualityPreset>("standard");
   const [style, setStyle] = useState<StylePreset>("stylized");
@@ -62,9 +64,29 @@ export function StudioControls({ isSubmitting, onGenerate }: StudioControlsProps
     void acceptFile(event.dataTransfer.files?.[0]);
   }
 
+  function selectMode(next: GenerationMode) {
+    setMode(next);
+    setValidationError("");
+  }
+
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setValidationError("");
+
+    if (mode === "text") {
+      if (!prompt.trim()) {
+        setValidationError("Describe the model you want before generating.");
+        return;
+      }
+      await onGenerate({
+        mode: "text",
+        prompt: prompt.trim(),
+        quality,
+        style,
+      });
+      return;
+    }
+
     if (!imageFile) {
       setValidationError("Choose a reference image before generating.");
       return;
@@ -87,6 +109,8 @@ export function StudioControls({ isSubmitting, onGenerate }: StudioControlsProps
     setValidationError("");
   }
 
+  const isTextMode = mode === "text";
+
   return (
     <aside className="flex min-h-0 flex-col border-b border-studio-border bg-studio-panel lg:border-b-0 lg:border-r">
       <div className="flex items-center justify-between border-b border-studio-border px-5 py-4">
@@ -94,64 +118,89 @@ export function StudioControls({ isSubmitting, onGenerate }: StudioControlsProps
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-studio-muted">Creation setup</p>
           <h1 className="mt-1 text-lg font-semibold">New model</h1>
         </div>
-        <span className="rounded-full border border-studio-border bg-studio-raised px-2.5 py-1 text-[11px] text-studio-muted">IMAGE-TO-3D</span>
+        <span className="rounded-full border border-studio-border bg-studio-raised px-2.5 py-1 text-[11px] text-studio-muted">{isTextMode ? "TEXT-TO-3D" : "IMAGE-TO-3D"}</span>
       </div>
 
       <form className="studio-scrollbar flex-1 space-y-6 overflow-y-auto p-5" onSubmit={onSubmit}>
-        <section aria-labelledby="image-heading">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 id="image-heading" className="text-sm font-medium">Reference image</h2>
-            <span className="text-xs text-studio-muted">PNG, JPG, WebP · up to 10 MB</span>
-          </div>
-          <input
-            ref={fileInput}
-            className="sr-only"
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            aria-label="Choose a reference image"
-            onChange={onFileChange}
-          />
-          {imageThumbnail ? (
-            <div className="relative overflow-hidden rounded-xl border border-studio-border bg-studio-base">
-              <img src={imageThumbnail} alt={`Selected reference: ${imageFile?.name ?? "image"}`} className="h-44 w-full object-contain p-2" />
-              <div className="flex items-center justify-between border-t border-studio-border px-3 py-2.5">
-                <span className="max-w-[80%] truncate text-xs text-studio-muted">{imageFile?.name}</span>
-                <button type="button" className="rounded-lg p-1.5 text-studio-muted hover:bg-studio-raised hover:text-studio-text" onClick={clearImage} aria-label="Remove selected image">
-                  <X size={15} />
+        <div role="group" aria-label="Generation mode" className="grid grid-cols-2 gap-1 rounded-xl border border-studio-border bg-studio-base p-1">
+          <button
+            type="button"
+            aria-pressed={!isTextMode}
+            disabled={isSubmitting}
+            onClick={() => selectMode("image")}
+            className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-xs font-medium transition disabled:cursor-wait disabled:opacity-60 ${!isTextMode ? "bg-studio-raised text-studio-text shadow-sm" : "text-studio-muted hover:text-studio-text"}`}
+          >
+            <ImageIcon size={14} />Image
+          </button>
+          <button
+            type="button"
+            aria-pressed={isTextMode}
+            disabled={isSubmitting}
+            onClick={() => selectMode("text")}
+            className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-xs font-medium transition disabled:cursor-wait disabled:opacity-60 ${isTextMode ? "bg-studio-raised text-studio-text shadow-sm" : "text-studio-muted hover:text-studio-text"}`}
+          >
+            <Type size={14} />Text
+          </button>
+        </div>
+
+        {!isTextMode && (
+          <section aria-labelledby="image-heading">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 id="image-heading" className="text-sm font-medium">Reference image</h2>
+              <span className="text-xs text-studio-muted">PNG, JPG, WebP · up to 10 MB</span>
+            </div>
+            <input
+              ref={fileInput}
+              className="sr-only"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              aria-label="Choose a reference image"
+              onChange={onFileChange}
+            />
+            {imageThumbnail ? (
+              <div className="relative overflow-hidden rounded-xl border border-studio-border bg-studio-base">
+                <img src={imageThumbnail} alt={`Selected reference: ${imageFile?.name ?? "image"}`} className="h-44 w-full object-contain p-2" />
+                <div className="flex items-center justify-between border-t border-studio-border px-3 py-2.5">
+                  <span className="max-w-[80%] truncate text-xs text-studio-muted">{imageFile?.name}</span>
+                  <button type="button" className="rounded-lg p-1.5 text-studio-muted hover:bg-studio-raised hover:text-studio-text" onClick={clearImage} aria-label="Remove selected image">
+                    <X size={15} />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                className="drop-target rounded-xl border border-dashed border-studio-border bg-studio-base px-4 py-6 text-center"
+                data-dragging={isDragging}
+                onDragOver={(event) => { event.preventDefault(); setIsDragging(true); }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={onDrop}
+              >
+                <div className="mx-auto mb-3 grid size-10 place-items-center rounded-xl bg-studio-raised text-studio-accent"><Upload size={18} /></div>
+                <p className="text-sm font-medium">Drop an image to begin</p>
+                <p className="mt-1 text-xs text-studio-muted">A clean, front-facing view works best.</p>
+                <button type="button" className="mt-4 rounded-lg border border-studio-border px-3 py-2 text-xs font-medium text-studio-text hover:bg-studio-raised" onClick={() => fileInput.current?.click()}>
+                  Browse files
                 </button>
               </div>
-            </div>
-          ) : (
-            <div
-              className="drop-target rounded-xl border border-dashed border-studio-border bg-studio-base px-4 py-6 text-center"
-              data-dragging={isDragging}
-              onDragOver={(event) => { event.preventDefault(); setIsDragging(true); }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={onDrop}
-            >
-              <div className="mx-auto mb-3 grid size-10 place-items-center rounded-xl bg-studio-raised text-studio-accent"><Upload size={18} /></div>
-              <p className="text-sm font-medium">Drop an image to begin</p>
-              <p className="mt-1 text-xs text-studio-muted">A clean, front-facing view works best.</p>
-              <button type="button" className="mt-4 rounded-lg border border-studio-border px-3 py-2 text-xs font-medium text-studio-text hover:bg-studio-raised" onClick={() => fileInput.current?.click()}>
-                Browse files
-              </button>
-            </div>
-          )}
-        </section>
+            )}
+          </section>
+        )}
 
         <section aria-labelledby="prompt-heading">
           <div className="mb-3 flex items-center justify-between">
-            <h2 id="prompt-heading" className="text-sm font-medium">Extra direction</h2>
-            <span className="text-xs text-studio-muted">Optional</span>
+            <h2 id="prompt-heading" className="text-sm font-medium">{isTextMode ? "Prompt" : "Extra direction"}</h2>
+            <span className="text-xs text-studio-muted">{isTextMode ? "Required" : "Optional"}</span>
           </div>
-          <label className="sr-only" htmlFor="model-prompt">Model description</label>
+          <label className="sr-only" htmlFor="model-prompt">{isTextMode ? "Describe the model" : "Model description"}</label>
           <textarea
             id="model-prompt"
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
-            rows={5}
+            rows={isTextMode ? 7 : 5}
             maxLength={700}
-            placeholder="Add details such as materials, mood, or shape changes…"
+            placeholder={isTextMode
+              ? "A weathered bronze astronaut helmet, low-poly game asset, clean silhouette…"
+              : "Add details such as materials, mood, or shape changes…"}
             className="w-full resize-y rounded-xl border border-studio-border bg-studio-base px-3.5 py-3 text-sm leading-6 text-studio-text placeholder:text-studio-muted/70 focus:border-studio-accent/70 focus:outline-none"
           />
           <div className="mt-1.5 flex justify-end text-[11px] text-studio-muted">{prompt.length}/700</div>
@@ -185,7 +234,11 @@ export function StudioControls({ isSubmitting, onGenerate }: StudioControlsProps
           <Sparkles size={16} />
           {isSubmitting ? "Adding to queue…" : "Generate 3D model"}
         </button>
-        <p className="text-center text-[11px] leading-5 text-studio-muted">Images are sent to the configured backend provider for image-to-3D generation. Nothing is stored in browser history.</p>
+        <p className="text-center text-[11px] leading-5 text-studio-muted">
+          {isTextMode
+            ? "Prompts are sent to the configured backend provider for text-to-3D generation. Nothing is stored in browser history."
+            : "Images are sent to the configured backend provider for image-to-3D generation. Nothing is stored in browser history."}
+        </p>
       </form>
     </aside>
   );

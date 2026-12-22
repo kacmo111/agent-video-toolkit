@@ -44,7 +44,7 @@ class TripoAdapterError(Exception):
 
 
 class TripoAdapter(ProviderAdapter):
-    """Server-side Tripo3D image-to-3D adapter."""
+    """Server-side Tripo3D text-to-3D and image-to-3D adapter."""
 
     def __init__(
         self,
@@ -71,12 +71,17 @@ class TripoAdapter(ProviderAdapter):
             return self._failed("TRIPO_API_KEY_MISSING", "TRIPO_API_KEY is not configured.")
 
         mode = str(payload.get("mode", ""))
-        if mode != "image-to-3d":
-            return self._failed(
-                "TRIPO_UNSUPPORTED_MODE",
-                "Tripo adapter supports only image-to-3d mode.",
-            )
+        if mode == "image-to-3d":
+            return await self._submit_image(payload)
+        if mode == "text-to-3d":
+            return await self._submit_text(payload)
 
+        return self._failed(
+            "TRIPO_UNSUPPORTED_MODE",
+            "Tripo adapter supports text-to-3d and image-to-3d modes.",
+        )
+
+    async def _submit_image(self, payload: Mapping[str, Any]) -> ProviderJobState:
         image_base64 = payload.get("image_base64")
         if not isinstance(image_base64, str) or not image_base64.strip():
             return self._failed(
@@ -96,7 +101,35 @@ class TripoAdapter(ProviderAdapter):
         filename, mime_type, file_type = describe_image(image_bytes)
         try:
             file_token = await self._upload_image(image_bytes, filename, mime_type)
-            task_id = await self._create_task(file_token, file_type, payload)
+            task_id = await self._create_task(file_token, file_type)
+        except TripoAdapterError as exc:
+            return self._failed(exc.error_code, exc.error_message)
+        except Exception:
+            return self._failed("TRIPO_REQUEST_FAILED", "Tripo request failed.")
+
+        return ProviderJobState(
+            status="queued",
+            progress=5,
+            remote_id=task_id,
+        )
+
+    async def _submit_text(self, payload: Mapping[str, Any]) -> ProviderJobState:
+        raw_prompt = payload.get("prompt")
+        if not isinstance(raw_prompt, str) or not raw_prompt.strip():
+            return self._failed(
+                "TRIPO_MISSING_PROMPT",
+                "prompt is required for Tripo text-to-3d generation.",
+            )
+
+        prompt = raw_prompt.strip()
+        if len(prompt) > 700:
+            return self._failed(
+                "TRIPO_INVALID_PROMPT",
+                "Tripo text prompt must be at most 700 characters.",
+            )
+
+        try:
+            task_id = await self._create_text_task(prompt)
         except TripoAdapterError as exc:
             return self._failed(exc.error_code, exc.error_message)
         except Exception:
@@ -256,14 +289,7 @@ class TripoAdapter(ProviderAdapter):
             )
         return token.strip()
 
-    async def _create_task(
-        self,
-        file_token: str,
-        file_type: str,
-        payload: Mapping[str, Any],
-    ) -> str:
-        import httpx
-
+    async def _create_task(self, file_token: str, file_type: str) -> str:
         body: dict[str, Any] = {
             "type": "image_to_model",
             "file": {
@@ -271,13 +297,20 @@ class TripoAdapter(ProviderAdapter):
                 "file_token": file_token,
             },
         }
+        return await self._post_task(body)
+
+    async def _create_text_task(self, prompt: str) -> str:
+        return await self._post_task(build_text_task_body(prompt))
+
+    async def _post_task(self, body: Mapping[str, Any]) -> str:
+        import httpx
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 response = await client.post(
                     f"{self.api_base_url}/task",
                     headers=self._headers(),
-                    json=body,
+                    json=dict(body),
                 )
         except httpx.RequestError as exc:
             raise TripoAdapterError(
@@ -455,6 +488,14 @@ def is_success_code(code: Any) -> bool:
         return int(code) == 0
     except (TypeError, ValueError):
         return False
+
+
+def build_text_task_body(prompt: str) -> dict[str, Any]:
+    """Minimal Tripo text_to_model payload; quality/style stay server defaults."""
+    return {
+        "type": "text_to_model",
+        "prompt": prompt.strip(),
+    }
 
 
 def describe_image(image_bytes: bytes) -> tuple[str, str, str]:

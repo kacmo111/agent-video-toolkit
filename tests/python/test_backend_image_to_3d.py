@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from pydantic import ValidationError
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
@@ -23,8 +25,31 @@ from backend.app.provider import (
     SampleGlbAdapter,
     build_provider_adapter,
 )
+from backend.app.tripo_adapter import TripoAdapter, build_text_task_body
 
 VALID_GLB = b"glTF" + b"\x02\x00\x00\x00" + b"\x0c\x00\x00\x00"
+
+
+class TextTo3DRequestTests(unittest.TestCase):
+    def test_text_request_requires_prompt(self):
+        with self.assertRaises(ValidationError):
+            CreateJobRequest(mode="text-to-3d")
+        with self.assertRaises(ValidationError):
+            CreateJobRequest(mode="text", prompt="   ")
+
+    def test_text_request_accepts_alias_and_trims_prompt(self):
+        request = CreateJobRequest(mode="text", prompt="  A faceted bronze helmet  ")
+        self.assertEqual(request.mode.value, "text-to-3d")
+        self.assertEqual(request.prompt, "A faceted bronze helmet")
+
+    def test_text_prompt_max_length_is_enforced(self):
+        with self.assertRaises(ValidationError):
+            CreateJobRequest(mode="text-to-3d", prompt="x" * 701)
+
+    def test_image_request_keeps_prompt_optional(self):
+        request = CreateJobRequest(mode="image-to-3d", image_base64="aGVsbG8=")
+        self.assertEqual(request.mode.value, "image-to-3d")
+        self.assertEqual(request.prompt, "")
 
 
 class GlbValidationTests(unittest.TestCase):
@@ -162,9 +187,26 @@ class ProviderPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(target.read_bytes(), VALID_GLB)
             self.assertEqual(list(cache_dir.glob("*.part")), [])
 
-    async def test_tripo_missing_key_fails_without_sample_fallback(self):
-        from backend.app.tripo_adapter import TripoAdapter
+    async def test_sample_text_to_3d_pipeline_caches_valid_glb(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sample = root / "demo.glb"
+            sample.write_bytes(VALID_GLB)
+            cache_dir = root / "cache"
+            adapter = SampleGlbAdapter(sample)
+            state = await adapter.submit("job-text-sample", {"mode": "text-to-3d", "prompt": "A crystal"})
+            self.assertEqual(state.status, "queued")
+            for _ in range(6):
+                state = await adapter.poll("job-text-sample", state)
+                if state.status == "ready":
+                    break
+            self.assertEqual(state.status, "ready")
+            target = await adapter.ensure_glb("job-text-sample", state, cache_dir)
+            self.assertTrue(validate_glb(target))
+            self.assertEqual(target.read_bytes(), VALID_GLB)
+            self.assertEqual(list(cache_dir.glob("*.part")), [])
 
+    async def test_tripo_missing_key_fails_without_sample_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             adapter = TripoAdapter(api_key="", cache_dir=Path(tmp))
             state = await adapter.submit(
@@ -175,6 +217,66 @@ class ProviderPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state.error_code, "TRIPO_API_KEY_MISSING")
             self.assertIsNone(state.remote_glb_url)
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    async def test_tripo_text_requires_prompt_without_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = TripoAdapter(api_key="test-key", cache_dir=Path(tmp))
+            state = await adapter.submit("job-text", {"mode": "text-to-3d", "prompt": "   "})
+            self.assertEqual(state.status, "failed")
+            self.assertEqual(state.error_code, "TRIPO_MISSING_PROMPT")
+            self.assertIsNone(state.remote_glb_url)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    async def test_tripo_text_creates_task_without_image_upload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = TripoAdapter(api_key="test-key", cache_dir=Path(tmp))
+            with mock.patch.object(
+                adapter,
+                "_create_text_task",
+                mock.AsyncMock(return_value="task-text"),
+            ) as create_text, mock.patch.object(
+                adapter,
+                "_upload_image",
+                mock.AsyncMock(return_value="image-token"),
+            ) as upload_image:
+                state = await adapter.submit(
+                    "job-text",
+                    {"mode": "text-to-3d", "prompt": "  A bronze helmet  ", "quality": "high"},
+                )
+            self.assertEqual(state.status, "queued")
+            self.assertEqual(state.remote_id, "task-text")
+            create_text.assert_awaited_once_with("A bronze helmet")
+            upload_image.assert_not_awaited()
+            self.assertEqual(build_text_task_body("  A bronze helmet  "), {
+                "type": "text_to_model",
+                "prompt": "A bronze helmet",
+            })
+
+    async def test_tripo_text_poll_ready_downloads_glb(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            adapter = TripoAdapter(api_key="test-key", cache_dir=cache_dir)
+            cached = cache_dir / "job-text.glb"
+            cached.write_bytes(VALID_GLB)
+            state = ProviderJobState(status="queued", progress=5, remote_id="task-text")
+            with mock.patch.object(
+                adapter,
+                "_get_task",
+                mock.AsyncMock(return_value={
+                    "status": "succeeded",
+                    "progress": 100,
+                    "output": {"pbr_model": "https://example.test/model.glb"},
+                }),
+            ), mock.patch.object(
+                adapter,
+                "_download_glb",
+                mock.AsyncMock(return_value=cached),
+            ) as download:
+                result = await adapter.poll("job-text", state)
+            self.assertEqual(result.status, "ready")
+            self.assertEqual(result.progress, 100)
+            self.assertEqual(result.remote_glb_url, "https://example.test/model.glb")
+            download.assert_awaited_once_with("job-text", "https://example.test/model.glb", cache_dir)
 
     async def test_external_http_adapter_requires_glb_url(self):
         adapter = ExternalHttp3DAdapter(api_url="http://127.0.0.1:9", api_key="test")

@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 
 class GenerationMode(str, Enum):
@@ -47,6 +47,12 @@ class CreateJobRequest(BaseModel):
         if len(value) > 700:
             raise ValueError("prompt must be at most 700 characters")
         return value
+
+    @model_validator(mode="after")
+    def validate_mode_payload(self) -> "CreateJobRequest":
+        if self.mode == GenerationMode.TEXT_TO_3D and not self.prompt:
+            raise ValueError("prompt is required for text-to-3d")
+        return self
 
 
 class JobAsset(BaseModel):

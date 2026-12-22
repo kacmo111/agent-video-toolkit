@@ -61,7 +61,7 @@ export function JobHistory({ jobs, selectedId, downloadError, onSelect, onDownlo
             <div>
               <div className="mx-auto mb-2 grid size-9 place-items-center rounded-lg bg-studio-raised text-studio-muted"><Clock3 size={17} /></div>
               <p className="text-xs font-medium">No jobs yet</p>
-              <p className="mt-1 text-[11px] leading-5 text-studio-muted">Your image-to-3D jobs will appear here.</p>
+              <p className="mt-1 text-[11px] leading-5 text-studio-muted">Your image-to-3D and text-to-3D jobs will appear here.</p>
             </div>
           </div>
         ) : (
@@ -121,15 +121,18 @@ function JobCard({
   onRetry: () => void;
 }) {
   const isActive = job.status === "queued" || job.status === "processing";
+  const title = job.prompt || job.imageName || (job.mode === "text" ? "Text-based concept" : "Image-based concept");
   return (
     <article className={`group rounded-xl border transition ${selected ? "border-studio-accent/50 bg-studio-accent/5" : "border-studio-border bg-studio-base hover:border-studio-border/80"}`}>
       <div className="flex items-start gap-1 p-2 pr-2">
         <button type="button" onClick={onSelect} className="flex min-w-0 flex-1 gap-3 rounded-lg p-1 text-left" aria-pressed={selected}>
           <div className="grid size-12 shrink-0 place-items-center overflow-hidden rounded-lg border border-studio-border bg-studio-raised">
-            {job.imageThumbnail ? <img src={job.imageThumbnail} alt="" className="size-full object-cover" /> : <span className="text-studio-muted"><ImageMark /></span>}
+            {job.imageThumbnail && job.mode === "image"
+              ? <img src={job.imageThumbnail} alt="" className="size-full object-cover" />
+              : <span className={`text-xs font-semibold ${job.mode === "text" ? "text-studio-accent" : "text-studio-muted"}`}>{job.mode === "text" ? "TXT" : "IMG"}</span>}
           </div>
           <div className="min-w-0 flex-1">
-            <p className="line-clamp-2 text-xs font-medium leading-5 text-studio-text">{job.prompt || job.imageName || "Image-based concept"}</p>
+            <p className="line-clamp-2 text-xs font-medium leading-5 text-studio-text">{title}</p>
             <div className="mt-2 flex items-center justify-between gap-2">
               <JobStatusBadge status={job.status} />
               <time className="shrink-0 text-[10px] text-studio-muted" dateTime={new Date(job.createdAt).toISOString()}>{formatTime(job.createdAt)}</time>
@@ -203,10 +206,6 @@ function JobStatusBadge({ status }: { status: ModelJob["status"] }) {
   } satisfies Record<ModelJob["status"], { label: string; icon: ReactNode; classes: string }>;
   const item = variants[status];
   return <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${item.classes}`}>{item.icon}{item.label}</span>;
-}
-
-function ImageMark() {
-  return <span className="text-sm">IMG</span>;
 }
 
 function formatTime(timestamp: number): string {

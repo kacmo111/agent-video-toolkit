@@ -172,7 +172,14 @@ export default function App() {
 
   async function retryJob(job: ModelJob) {
     setSubmissionError("");
-    const input = lastInputsRef.current.get(job.id);
+    const input = lastInputsRef.current.get(job.id) ?? (job.mode === "text"
+      ? {
+          mode: "text" as const,
+          prompt: job.prompt,
+          quality: job.quality,
+          style: job.style,
+        }
+      : undefined);
     if (input) {
       await generate(input);
       return;
@@ -181,8 +188,11 @@ export default function App() {
       const fresh = await modelProvider.getJob(job.id, job);
       setJobs((current) => current.map((item) => item.id === job.id ? fresh : item));
       if (fresh.status === "failed") {
+        const hint = job.mode === "text"
+          ? "Enter the prompt again and generate a new model."
+          : "The source image is no longer in memory — choose it again and generate a new model.";
         setSubmissionError(
-          `Job ${job.id.slice(0, 8)} is still failed (${fresh.errorCode ?? "JOB_FAILED"}). The source image is no longer in memory — choose it again and generate a new model.`,
+          `Job ${job.id.slice(0, 8)} is still failed (${fresh.errorCode ?? "JOB_FAILED"}). ${hint}`,
         );
       }
     } catch (error) {
@@ -320,7 +330,7 @@ export default function App() {
               <span className="text-sm font-semibold tracking-tight">FormaLab</span>
               <span className="rounded border border-studio-border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-studio-muted">Studio</span>
             </div>
-            <p className="mt-0.5 hidden text-[10px] text-studio-muted sm:block">Image-to-3D workspace</p>
+            <p className="mt-0.5 hidden text-[10px] text-studio-muted sm:block">Image &amp; text-to-3D workspace</p>
           </div>
         </div>
         <div className="flex items-center gap-2 sm:gap-4">
@@ -331,7 +341,7 @@ export default function App() {
           <a href="./README.md" className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs text-studio-muted hover:bg-studio-raised hover:text-studio-text" aria-label="Open project setup notes">
             <CircleHelp size={15} /><span className="hidden sm:inline">Setup</span>
           </a>
-          <div className="hidden items-center gap-1.5 rounded-lg bg-studio-raised px-3 py-2 text-[11px] text-studio-accent md:flex"><Sparkles size={13} />Image-to-3D</div>
+          <div className="hidden items-center gap-1.5 rounded-lg bg-studio-raised px-3 py-2 text-[11px] text-studio-accent md:flex"><Sparkles size={13} />Image &amp; Text-to-3D</div>
         </div>
       </header>
 
@@ -379,7 +389,7 @@ export default function App() {
         />
       </main>
       <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-studio-border px-4 py-2 text-[10px] text-studio-muted sm:px-6">
-        <span>Image-to-3D studio · Validated GLB output</span>
+        <span>Image &amp; text-to-3D studio · Validated GLB output</span>
         <span className="hidden sm:inline">Source images stay in memory and are not saved in browser history.</span>
       </footer>
     </div>

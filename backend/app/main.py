@@ -51,6 +51,8 @@ async def create_job(http_request: Request) -> GenerationJob:
     payload = await parse_job_request(http_request)
     if payload.mode.value == "image-to-3d" and not payload.image_base64:
         raise HTTPException(status_code=422, detail="image_base64 is required for image-to-3d")
+    if payload.mode.value == "text-to-3d" and not payload.prompt:
+        raise HTTPException(status_code=422, detail="prompt is required for text-to-3d")
 
     job = jobs.create(payload)
     state = await provider.submit(job.id, {
