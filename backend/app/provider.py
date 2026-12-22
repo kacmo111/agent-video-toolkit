@@ -266,12 +266,43 @@ def build_provider_adapter(repo_root: Path) -> ProviderAdapter:
     api_key = os.getenv("UPSTREAM_3D_API_KEY", "").strip()
     sample_env = os.getenv("SAMPLE_GLB_PATH", "").strip()
 
-    if provider == "http" and api_url and api_key:
-        return ExternalHttp3DAdapter(api_url=api_url, api_key=api_key)
-
     sample_path = (
         Path(sample_env).expanduser().resolve()
         if sample_env
         else repo_root / "meshy-replica" / "public" / "samples" / "demo.glb"
     )
-    return SampleGlbAdapter(sample_path)
+    sample_adapter = SampleGlbAdapter(sample_path)
+
+    if provider == "http" and api_url and api_key:
+        return ExternalHttp3DAdapter(api_url=api_url, api_key=api_key)
+
+    if provider == "gradio":
+        from .gradio_space_adapter import GradioSpaceAdapter
+
+        space_id = os.getenv("HF_SPACE_ID", "microsoft/TRELLIS.2").strip()
+        hf_token = os.getenv("HF_TOKEN", "").strip() or None
+        try:
+            timeout_seconds = float(os.getenv("HF_TIMEOUT_SEC", "180"))
+        except ValueError:
+            timeout_seconds = 180.0
+        fallback_to_sample = (
+            sample_adapter
+            if os.getenv("HF_FALLBACK_TO_SAMPLE", "0") == "1"
+            else None
+        )
+        return GradioSpaceAdapter(
+            repo_root=repo_root,
+            space_id=space_id,
+            token=hf_token,
+            timeout_seconds=timeout_seconds,
+            fallback_to_sample=fallback_to_sample,
+        )
+
+    return sample_adapter
+
+
+try:
+    from .gradio_space_adapter import GradioSpaceAdapter  # noqa: F401
+except ImportError:
+    # Keep provider module importable if the optional package is absent.
+    pass
