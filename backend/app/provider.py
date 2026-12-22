@@ -278,6 +278,21 @@ def build_provider_adapter(repo_root: Path) -> ProviderAdapter:
     if provider == "http" and api_url and api_key:
         return ExternalHttp3DAdapter(api_url=api_url, api_key=api_key)
 
+    if provider == "tripo":
+        from .tripo_adapter import (
+            TripoAdapter,
+            get_tripo_timeout_seconds,
+        )
+
+        tripo_api_key = os.getenv("TRIPO_API_KEY", "").strip()
+        tripo_base_url = os.getenv("TRIPO_API_BASE_URL", "").strip()
+        return TripoAdapter(
+            api_key=tripo_api_key,
+            api_base_url=tripo_base_url,
+            timeout_seconds=get_tripo_timeout_seconds(),
+            cache_dir=repo_root / "backend" / "cache",
+        )
+
     if provider == "gradio":
         from .gradio_space_adapter import GradioSpaceAdapter
 
