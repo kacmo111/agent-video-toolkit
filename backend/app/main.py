@@ -1,10 +1,12 @@
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import ValidationError
 
 from .config import get_settings
 from .job_store import JobStore
@@ -41,24 +43,76 @@ async def http_error_handler(request: Request, exc: HTTPException):
     return JSONResponse(status_code=exc.status_code, content={"detail": detail})
 
 
+MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
 @app.post("/api/jobs", response_model=GenerationJob, status_code=status.HTTP_202_ACCEPTED)
-async def create_job(request: CreateJobRequest) -> GenerationJob:
-    if request.mode.value == "image-to-3d" and not request.image_base64:
+async def create_job(http_request: Request) -> GenerationJob:
+    payload = await parse_job_request(http_request)
+    if payload.mode.value == "image-to-3d" and not payload.image_base64:
         raise HTTPException(status_code=422, detail="image_base64 is required for image-to-3d")
 
-    job = jobs.create(request)
+    job = jobs.create(payload)
     state = await provider.submit(job.id, {
         "id": job.id,
-        "mode": request.mode.value,
-        "prompt": request.prompt,
-        "quality": request.quality,
-        "style": request.style,
-        "image_base64": request.image_base64,
+        "mode": payload.mode.value,
+        "prompt": payload.prompt,
+        "quality": payload.quality,
+        "style": payload.style,
+        "image_base64": payload.image_base64,
     })
     jobs.set_provider_state(job.id, state)
     task = asyncio.create_task(process_job(job.id))
     jobs.set_task(job.id, task)
-    return jobs.get(job.id) or job
+    return with_model_url(jobs.get(job.id) or job, http_request)
+
+
+async def parse_job_request(http_request: Request) -> CreateJobRequest:
+    content_type = http_request.headers.get("content-type", "").lower()
+    if content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+        try:
+            form = await http_request.form()
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="Invalid form body") from exc
+
+        data: dict[str, object] = {}
+        for key in ("mode", "prompt", "quality", "style"):
+            value = form.get(key)
+            if isinstance(value, str):
+                data[key] = value
+
+        upload = form.get("image")
+        if upload is not None and hasattr(upload, "read"):
+            raw = await upload.read(MAX_IMAGE_UPLOAD_BYTES + 1)
+            if len(raw) > MAX_IMAGE_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="image must be at most 10 MB")
+            if raw:
+                data["image_base64"] = base64.b64encode(raw).decode("ascii")
+        elif isinstance(upload, str) and upload:
+            data["image_base64"] = upload
+
+        try:
+            return CreateJobRequest.model_validate(data)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        raw_payload = await http_request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Invalid JSON body") from exc
+    if not isinstance(raw_payload, dict):
+        raise HTTPException(status_code=422, detail="Job request must be a JSON object")
+    try:
+        return CreateJobRequest.model_validate(raw_payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def with_model_url(job: GenerationJob, http_request: Request) -> GenerationJob:
+    model_url = None
+    if job.status == JobStatus.READY and job.asset is not None:
+        model_url = f"{str(http_request.base_url).rstrip('/')}{job.asset.glb_url}"
+    return job.model_copy(update={"modelUrl": model_url})
 
 
 async def process_job(job_id: str) -> None:
@@ -117,7 +171,7 @@ async def process_job(job_id: str) -> None:
 
 
 @app.get("/api/jobs/{job_id}", response_model=GenerationJob)
-async def get_job(job_id: str) -> GenerationJob:
+async def get_job(job_id: str, http_request: Request) -> GenerationJob:
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -164,11 +218,11 @@ async def get_job(job_id: str) -> GenerationJob:
                     error_message=str(exc),
                 )) or job
 
-    return job
+    return with_model_url(job, http_request)
 
 
 @app.delete("/api/jobs/{job_id}", response_model=GenerationJob)
-async def cancel_job(job_id: str) -> GenerationJob:
+async def cancel_job(job_id: str, http_request: Request) -> GenerationJob:
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -180,7 +234,7 @@ async def cancel_job(job_id: str) -> GenerationJob:
     else:
         job = jobs.cancel(job_id) or job
 
-    return job
+    return with_model_url(job, http_request)
 
 
 @app.get("/api/jobs/{job_id}/model.glb")

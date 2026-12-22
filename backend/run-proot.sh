@@ -18,5 +18,9 @@ fi
 '$VENV/bin/python' -m pip install -r '$BACKEND/requirements.txt'
 
 cd '$WORKSPACE'
-exec '$VENV/bin/uvicorn' backend.app.main:app --host 127.0.0.1 --port 8000
+if [ -f '$BACKEND/.env' ]; then
+  exec '$VENV/bin/uvicorn' backend.app.main:app --host 127.0.0.1 --port 8000 --env-file '$BACKEND/.env'
+else
+  exec '$VENV/bin/uvicorn' backend.app.main:app --host 127.0.0.1 --port 8000
+fi
 "

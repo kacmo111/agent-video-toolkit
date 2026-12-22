@@ -1,6 +1,8 @@
+import asyncio
 import os
 from pathlib import Path
 from typing import Any, Mapping
+from uuid import uuid4
 
 from .gradio_glb_validation import (
     remove_invalid_glb,
@@ -62,6 +64,7 @@ class TripoAdapter(ProviderAdapter):
             if cache_dir is not None
             else (Path(__file__).resolve().parent.parent / "cache")
         )
+        self._download_locks: dict[str, asyncio.Lock] = {}
 
     async def submit(self, job_id: str, payload: Mapping[str, Any]) -> ProviderJobState:
         if not self._api_key:
@@ -191,13 +194,13 @@ class TripoAdapter(ProviderAdapter):
         if validate_glb(target):
             return target
 
-        remove_invalid_glb(target)
         if state.status == "ready" and state.remote_glb_url:
             try:
                 return await self._download_glb(job_id, state.remote_glb_url, cache_dir)
             except TripoAdapterError as exc:
                 raise RuntimeError(exc.error_message) from exc
 
+        remove_invalid_glb(target)
         if state.status == "ready":
             raise FileNotFoundError("Tripo ready state has no validated cached GLB")
         raise FileNotFoundError("Tripo GLB is not cached yet")
@@ -310,63 +313,75 @@ class TripoAdapter(ProviderAdapter):
     async def _download_glb(self, job_id: str, url: str, cache_dir: Path) -> Path:
         import httpx
 
-        cache_dir.mkdir(parents=True, exist_ok=True)
         target = cache_dir / f"{job_id}.glb"
-        part = cache_dir / f"{job_id}.glb.part"
-        remove_invalid_glb(target)
+        lock = self._download_locks.setdefault(job_id, asyncio.Lock())
 
-        try:
-            async with httpx.AsyncClient(
-                timeout=max(30.0, self.timeout_seconds),
-                follow_redirects=True,
-            ) as client:
-                async with client.stream(
-                    "GET",
-                    url,
-                    headers={"Accept": "model/gltf-binary,*/*"},
-                ) as response:
-                    if response.status_code != 200:
-                        raise TripoAdapterError(
-                            "TRIPO_GLB_DOWNLOAD_FAILED",
-                            f"Tripo GLB download failed with HTTP {response.status_code}.",
-                        )
-                    with part.open("wb") as handle:
-                        async for chunk in response.aiter_bytes():
-                            handle.write(chunk)
+        async with lock:
+            if validate_glb(target):
+                return target
 
-            if part.stat().st_size <= 0:
-                raise TripoAdapterError(
-                    "TRIPO_GLB_DOWNLOAD_FAILED",
-                    "Downloaded Tripo GLB is empty.",
-                )
-            if not validate_glb(part):
-                raise TripoAdapterError(
-                    "TRIPO_GLB_DOWNLOAD_FAILED",
-                    "Downloaded file is not a valid glTF binary.",
-                )
-            part.replace(target)
-            if not validate_glb(target):
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            remove_invalid_glb(target)
+            part = cache_dir / f"{job_id}.{uuid4().hex}.part"
+
+            try:
+                async with httpx.AsyncClient(
+                    timeout=max(30.0, self.timeout_seconds),
+                    follow_redirects=True,
+                ) as client:
+                    async with client.stream(
+                        "GET",
+                        url,
+                        headers={"Accept": "model/gltf-binary,*/*"},
+                    ) as response:
+                        if response.status_code != 200:
+                            raise TripoAdapterError(
+                                "TRIPO_GLB_DOWNLOAD_FAILED",
+                                f"Tripo GLB download failed with HTTP {response.status_code}.",
+                            )
+                        with part.open("wb") as handle:
+                            async for chunk in response.aiter_bytes():
+                                handle.write(chunk)
+
+                if part.stat().st_size <= 0:
+                    raise TripoAdapterError(
+                        "TRIPO_GLB_DOWNLOAD_FAILED",
+                        "Downloaded Tripo GLB is empty.",
+                    )
+                if not validate_glb(part):
+                    raise TripoAdapterError(
+                        "TRIPO_GLB_DOWNLOAD_FAILED",
+                        "Downloaded file is not a valid glTF binary.",
+                    )
+                part.replace(target)
+                if not validate_glb(target):
+                    remove_invalid_glb(target)
+                    raise TripoAdapterError(
+                        "TRIPO_GLB_DOWNLOAD_FAILED",
+                        "Cached Tripo GLB failed final validation.",
+                    )
+                return target
+            except TripoAdapterError:
+                remove_invalid_glb(target)
+                raise
+            except httpx.RequestError as exc:
                 remove_invalid_glb(target)
                 raise TripoAdapterError(
-                    "TRIPO_GLB_DOWNLOAD_FAILED",
-                    "Cached Tripo GLB failed final validation.",
-                )
-            return target
-        except TripoAdapterError:
-            remove_invalid_glb(target)
-            raise
-        except httpx.RequestError as exc:
-            remove_invalid_glb(target)
-            raise TripoAdapterError(
-                "TRIPO_NETWORK_ERROR",
-                self._safe_message(f"Could not download Tripo GLB: {exc}"),
-            ) from exc
-        except OSError as exc:
-            remove_invalid_glb(target)
-            raise TripoAdapterError(
-                "TRIPO_CACHE_WRITE_FAILED",
-                f"Could not store Tripo GLB: {exc}",
-            ) from exc
+                    "TRIPO_NETWORK_ERROR",
+                    self._safe_message(f"Could not download Tripo GLB: {exc}"),
+                ) from exc
+            except OSError as exc:
+                remove_invalid_glb(target)
+                raise TripoAdapterError(
+                    "TRIPO_CACHE_WRITE_FAILED",
+                    f"Could not store Tripo GLB: {exc}",
+                ) from exc
+            finally:
+                try:
+                    if part.exists():
+                        part.unlink()
+                except OSError:
+                    pass
 
     def _parse_response(self, response: Any) -> Mapping[str, Any]:
         status_code = int(getattr(response, "status_code", 0) or 0)
@@ -479,10 +494,10 @@ def extract_output_url(data: Mapping[str, Any]) -> str | None:
 
 def classify_tripo_http_error(status_code: int, code: Any, message: str) -> tuple[str, str]:
     lowered = (message or "").lower()
+    if status_code == 402 or str(code) == "2010" or any(token in lowered for token in CREDIT_ERROR_TOKENS):
+        return "TRIPO_INSUFFICIENT_CREDITS", "Tripo credits or quota are exhausted."
     if status_code in (401, 403) or any(token in lowered for token in AUTH_ERROR_TOKENS):
         return "TRIPO_AUTH_ERROR", "Tripo API key is invalid or unauthorized."
-    if status_code == 402 or any(token in lowered for token in CREDIT_ERROR_TOKENS):
-        return "TRIPO_INSUFFICIENT_CREDITS", "Tripo credits or quota are exhausted."
     if status_code == 429:
         return "TRIPO_RATE_LIMITED", "Tripo rate limit was reached."
     if status_code in (400, 404, 409, 422):
@@ -494,10 +509,10 @@ def classify_tripo_http_error(status_code: int, code: Any, message: str) -> tupl
 
 def classify_tripo_api_error(code: Any, message: str) -> tuple[str, str]:
     lowered = (message or "").lower()
+    if str(code) == "2010" or any(token in lowered for token in CREDIT_ERROR_TOKENS):
+        return "TRIPO_INSUFFICIENT_CREDITS", "Tripo credits or quota are exhausted."
     if any(token in lowered for token in AUTH_ERROR_TOKENS):
         return "TRIPO_AUTH_ERROR", "Tripo API key is invalid or unauthorized."
-    if any(token in lowered for token in CREDIT_ERROR_TOKENS):
-        return "TRIPO_INSUFFICIENT_CREDITS", "Tripo credits or quota are exhausted."
     if "rate limit" in lowered or "too many requests" in lowered:
         return "TRIPO_RATE_LIMITED", "Tripo rate limit was reached."
     return "TRIPO_API_ERROR", message or f"Tripo API returned error code {code}."

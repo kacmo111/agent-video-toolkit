@@ -11,9 +11,15 @@ import { loadJobs, persistJobs } from "./lib/storage";
 
 const isMockProvider = modelProvider instanceof MockProvider;
 
+function loadVisibleJobs(): ModelJob[] {
+  const stored = loadJobs();
+  if (isMockProvider) return stored;
+  return stored.filter((job) => !job.modelUrl?.includes("/samples/demo.glb"));
+}
+
 export default function App() {
-  const [jobs, setJobs] = useState<ModelJob[]>(loadJobs);
-  const [selectedId, setSelectedId] = useState<string>(() => loadJobs()[0]?.id ?? "");
+  const [jobs, setJobs] = useState<ModelJob[]>(loadVisibleJobs);
+  const [selectedId, setSelectedId] = useState<string>(() => loadVisibleJobs()[0]?.id ?? "");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionError, setSubmissionError] = useState("");
   const [downloadError, setDownloadError] = useState("");
@@ -161,7 +167,7 @@ export default function App() {
       )}
 
       <main className="grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-[minmax(280px,330px)_minmax(0,1fr)_minmax(280px,320px)]">
-        <StudioControls isSubmitting={isSubmitting} onGenerate={generate} />
+        <StudioControls isSubmitting={isSubmitting} onGenerate={generate} defaultMode={isMockProvider ? "text" : "image"} />
         <Suspense fallback={<section className="flex min-h-[420px] min-w-0 flex-1 items-center justify-center bg-studio-base p-8 text-sm text-studio-muted lg:min-h-0" aria-label="3D model viewport" aria-busy="true">Loading 3D viewer tools…</section>}>
           <ModelViewport job={selectedJob} />
         </Suspense>

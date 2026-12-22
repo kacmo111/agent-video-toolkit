@@ -13,11 +13,12 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 interface StudioControlsProps {
   isSubmitting: boolean;
   onGenerate: (input: GenerationInput) => Promise<void>;
+  defaultMode?: GenerationMode;
 }
 
-export function StudioControls({ isSubmitting, onGenerate }: StudioControlsProps) {
+export function StudioControls({ isSubmitting, onGenerate, defaultMode = "text" }: StudioControlsProps) {
   const fileInput = useRef<HTMLInputElement>(null);
-  const [mode, setMode] = useState<GenerationMode>("text");
+  const [mode, setMode] = useState<GenerationMode>(defaultMode);
   const [prompt, setPrompt] = useState("");
   const [quality, setQuality] = useState<QualityPreset>("standard");
   const [style, setStyle] = useState<StylePreset>("stylized");

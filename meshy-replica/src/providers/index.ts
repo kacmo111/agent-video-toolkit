@@ -1,7 +1,11 @@
 import { HttpProvider } from "./HttpProvider";
 import { MockProvider, type ModelProvider } from "./ModelProvider";
 
-const selectedProvider = import.meta.env.VITE_MODEL_PROVIDER?.trim().toLowerCase() ?? "mock";
+const selectedProvider = (
+  import.meta.env.VITE_MODEL_PROVIDER ??
+  import.meta.env.VITE_PROVIDER ??
+  "mock"
+).trim().toLowerCase();
 
 /**
  * Provider switch lives here. Set VITE_MODEL_PROVIDER=mock or http in .env,

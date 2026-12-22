@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 
 class GenerationMode(str, Enum):
@@ -24,6 +24,21 @@ class CreateJobRequest(BaseModel):
     quality: Literal["draft", "standard", "high"] = "standard"
     style: Literal["realistic", "stylized", "low-poly"] = "stylized"
     image_base64: str | None = Field(default=None, max_length=14_000_000)
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def normalize_mode(cls, value: object) -> object:
+        if isinstance(value, str):
+            aliases = {
+                "text": GenerationMode.TEXT_TO_3D.value,
+                "text-to-3d": GenerationMode.TEXT_TO_3D.value,
+                "image": GenerationMode.IMAGE_TO_3D.value,
+                "image-to-3d": GenerationMode.IMAGE_TO_3D.value,
+            }
+            normalized = value.strip().lower()
+            if normalized in aliases:
+                return aliases[normalized]
+        return value
 
     @field_validator("prompt")
     @classmethod
@@ -51,3 +66,14 @@ class GenerationJob(BaseModel):
     asset: JobAsset | None = None
     error: str | None = None
     error_code: str | None = None
+    modelUrl: str | None = None
+
+    @computed_field
+    @property
+    def createdAt(self) -> int:
+        return int(self.created_at.timestamp() * 1000)
+
+    @computed_field
+    @property
+    def updatedAt(self) -> int:
+        return int(self.updated_at.timestamp() * 1000)
