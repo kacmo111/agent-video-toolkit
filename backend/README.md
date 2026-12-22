@@ -14,10 +14,21 @@ cp .env.example .env
 
 ## Run
 
+Native Linux or desktop:
+
 ```sh
 cd agent-video-toolkit
 uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+Termux with PRoot-Distro Debian:
+
+```sh
+cd ~/agent-video-toolkit
+bash backend/run-proot.sh
+```
+
+The PRoot script installs Python 3.11 and an isolated `.venv-proot`, then starts the same FastAPI app on `127.0.0.1:8000`.
 
 The local adapter advances jobs through `queued`, `processing` and `ready`, then exposes the committed demo GLB through `/api/jobs/{job_id}/model.glb`.
 
